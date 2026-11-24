@@ -15,6 +15,8 @@ A free perfume and fragrance API and MCP server for AI assistants, built on Scen
 
 Ask Claude, ChatGPT, Cursor or any MCP client for a perfume's notes and family, the difference between two you are torn over, similar scents built on the same structure, or what a raw material such as ambroxan smells like. The perfume database covers 1,500+ designer and niche perfumes, 400+ raw materials, 160+ houses and Scento's own fragrance-family system, and every answer is tied to a page on scento.com. No key, no account, read-only.
 
+[![Scento-com/perfume-mcp-server MCP server](https://glama.ai/mcp/servers/Scento-com/perfume-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/Scento-com/perfume-mcp-server)
+
 **Remote server:** `https://www.scento.com/mcp` (streamable HTTP, no authentication)
 **Docs:** https://www.scento.com/developers
 **Claude:** Available in [Claude's connectors directory](https://claude.ai/directory/scento-perfume-compendium).
