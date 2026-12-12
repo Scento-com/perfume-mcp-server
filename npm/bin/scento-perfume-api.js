@@ -6,6 +6,7 @@
 // streamable-HTTP endpoint and prints each reply as one line on stdout.
 
 const readline = require('node:readline');
+const { Readable } = require('node:stream');
 const pkg = require('../package.json');
 
 const DEFAULT_ENDPOINT = 'https://www.scento.com/mcp';
@@ -77,18 +78,41 @@ function noteInitialize(msg, reply) {
   }
 }
 
-// Server-sent-event body -> array of JSON payloads (one per `data:` event).
-function readEvents(text) {
-  const payloads = [];
-  for (const block of text.split(/\r?\n\r?\n/)) {
-    const data = block
-      .split(/\r?\n/)
-      .filter((l) => l.startsWith('data:'))
-      .map((l) => l.slice(5).replace(/^ /, ''))
-      .join('\n');
-    if (data) payloads.push(data);
+// A server may wait for the client to answer an event before it finishes the POST.
+async function* readEvents(body) {
+  const input = Readable.fromWeb(body);
+  const lines = readline.createInterface({ input, crlfDelay: Infinity });
+  let data = [];
+  let firstLine = true;
+  try {
+    for await (const raw of lines) {
+      const line = firstLine ? raw.replace(/^\uFEFF/, '') : raw;
+      firstLine = false;
+      if (line === '') {
+        if (data.length) yield data.join('\n');
+        data = [];
+      } else if (line.startsWith('data:')) {
+        data.push(line.slice(5).replace(/^ /, ''));
+      }
+    }
+  } finally {
+    input.destroy();
   }
-  return payloads;
+}
+
+// Only the matching response ends a request. A server request may reuse the same id.
+function relay(msg, id, raw) {
+  let reply;
+  try {
+    reply = JSON.parse(raw);
+  } catch {
+    if (id !== undefined) failure(id, -32603, 'Remote server returned a reply that is not valid JSON');
+    return true;
+  }
+  const messages = Array.isArray(reply) ? reply : [reply];
+  for (const r of messages) noteInitialize(msg, r);
+  send(reply);
+  return id !== undefined && messages.some((r) => r && r.id === id && ('result' in r || 'error' in r));
 }
 
 async function forward(line) {
@@ -119,6 +143,17 @@ async function forward(line) {
       body: line,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    const sid = res.headers.get('mcp-session-id');
+    if (sid) sessionId = sid;
+
+    const type = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && res.status !== 202 && res.body && type.includes('text/event-stream')) {
+      for await (const raw of readEvents(res.body)) {
+        if (raw && relay(msg, id, raw)) return;
+      }
+      if (id !== undefined) failure(id, -32603, 'Remote event stream ended before the reply');
+      return;
+    }
     body = await res.text();
   } catch (err) {
     const why = err && err.name === 'TimeoutError' ? 'request timed out' : (err && err.message) || String(err);
@@ -126,9 +161,6 @@ async function forward(line) {
     else process.stderr.write(`scento-perfume-api: ${why}\n`);
     return;
   }
-
-  const sid = res.headers.get('mcp-session-id');
-  if (sid) sessionId = sid;
 
   if (res.status === 202 || (res.ok && body.trim() === '')) return; // notification / response accepted
 
@@ -140,19 +172,7 @@ async function forward(line) {
     return;
   }
 
-  const type = (res.headers.get('content-type') || '').toLowerCase();
-  const payloads = type.includes('text/event-stream') ? readEvents(body) : [body.trim()];
-  for (const raw of payloads) {
-    let reply;
-    try {
-      reply = JSON.parse(raw);
-    } catch {
-      if (id !== undefined) failure(id, -32603, 'Remote server returned a reply that is not valid JSON');
-      continue;
-    }
-    for (const r of Array.isArray(reply) ? reply : [reply]) noteInitialize(msg, r);
-    send(reply);
-  }
+  relay(msg, id, body.trim());
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
